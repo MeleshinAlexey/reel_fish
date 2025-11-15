@@ -10,11 +10,12 @@ import SpriteKit
 
 struct GameView: View {
     @EnvironmentObject var playerStats: PlayerStats
+    let onClose: () -> Void
 
     @State private var isGameOver = false
     @State private var gameScene = GameScene()
     // scene is stored in @State as gameScene
-    
+     
     var body: some View {
         ZStack {
             SpriteView(scene: gameScene)
@@ -37,6 +38,9 @@ struct GameView: View {
                 playerStats.finishGame(with: score)
                 isGameOver = true
             }
+
+            // Колбэк закрытия (кнопка close_button в GameScene)
+            gameScene.onClose = onClose
         }
     }
 
@@ -56,6 +60,7 @@ struct GameView: View {
 }
 
 #Preview {
-    GameView()
+    GameView(onClose: {})
         .environmentObject(PlayerStats())
 }
+ 

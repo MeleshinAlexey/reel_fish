@@ -12,6 +12,8 @@ struct MainMenuView: View {
     @State private var showSettings = false
     @State private var showAchievements = false
     @State private var showDailyTasks = false
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
         ZStack {
             // ФОН: картинка на весь экран
@@ -94,6 +96,22 @@ struct MainMenuView: View {
         }
         .fullScreenCover(isPresented: $showDailyTasks) {
             DailyTasks()
+        }
+        .onAppear {
+            // При первом появлении меню пробуем запустить музыку.
+            // Если пользователь раньше выключил её (isOn = false),
+            // play() ничего не сделает благодаря проверке внутри менеджера.
+            BackgroundMusic.shared.play()
+        }
+        .onChange(of: scenePhase) { newPhase in
+            switch newPhase {
+            case .active:
+                BackgroundMusic.shared.play()
+            case .inactive, .background:
+                BackgroundMusic.shared.pause()
+            @unknown default:
+                BackgroundMusic.shared.pause()
+            }
         }
     }
 

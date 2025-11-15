@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import AVFoundation
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -65,7 +66,10 @@ struct SettingsView: View {
                                     
                                     Spacer()
                                     
-                                    Button { isMusicOn = true } label: {
+                                    Button {
+                                        isMusicOn = true
+                                        BackgroundMusic.shared.setEnabled(true)
+                                    } label: {
                                         Image("on_button")
                                             .resizable()
                                             .scaledToFit()
@@ -74,7 +78,10 @@ struct SettingsView: View {
                                     }
                                     .buttonStyle(.plain)
                                     
-                                    Button { isMusicOn = false } label: {
+                                    Button {
+                                        isMusicOn = false
+                                        BackgroundMusic.shared.setEnabled(false)
+                                    } label: {
                                         Image("off_button")
                                             .resizable()
                                             .scaledToFit()
@@ -125,6 +132,7 @@ struct SettingsView: View {
                                                 .onChanged { value in
                                                     let x = min(max(0, value.location.x), sliderWidth)
                                                     volume = x / sliderWidth
+                                                    BackgroundMusic.shared.setVolume(Float(volume))
                                                 }
                                         )
                                     }
@@ -209,6 +217,11 @@ struct SettingsView: View {
                 Spacer()
             }
             .padding(.top, UIScreen.main.bounds.height * 0.05)
+        }
+        .onAppear {
+            isMusicOn = BackgroundMusic.shared.isOn
+            // Optionally sync volume if needed:
+            // BackgroundMusic.shared.player?.volume can be accessed via a getter if added.
         }
     }
 }

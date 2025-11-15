@@ -38,14 +38,14 @@ final class FishNode: SKSpriteNode {
         super.init(texture: texture, color: .clear, size: texture.size())
         setScale(0.5)
 
-        physicsBody = SKPhysicsBody(circleOfRadius: size.width / 2)
-        physicsBody?.isDynamic = true
-        physicsBody?.affectedByGravity = false
-        physicsBody?.linearDamping = 0
-        physicsBody?.collisionBitMask = 0
-        physicsBody?.categoryBitMask = PhysicsCategory.fish
-        physicsBody?.contactTestBitMask = PhysicsCategory.edge0 | PhysicsCategory.edge1 | PhysicsCategory.edge2
-        physicsBody?.usesPreciseCollisionDetection = true
+        // Добавляем маленькое круговое физ.тело для корректного контакта с рёбрами треугольника
+        let body = SKPhysicsBody(circleOfRadius: max(size.width, size.height) * 0.25)
+        body.isDynamic = true
+        body.affectedByGravity = false
+        body.categoryBitMask = PhysicsCategory.fish
+        body.contactTestBitMask = PhysicsCategory.edge0 | PhysicsCategory.edge1 | PhysicsCategory.edge2
+        body.collisionBitMask = 0
+        self.physicsBody = body
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -129,6 +129,13 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     private let leftButton  = SKSpriteNode(imageNamed: "left_button")
     private var hearts: [SKSpriteNode] = []
     private var hp: Int = 3
+    private let closeButton = SKSpriteNode(imageNamed: "close_button")
+    var onClose: (() -> Void)?
+
+    private var score: Int = 0
+    private var bestScore: Int = 0
+    private let scoreLabel = SKLabelNode(fontNamed: "JustAnotherHand-Regular")
+    private let bestLabel  = SKLabelNode(fontNamed: "JustAnotherHand-Regular")
 
     // Базовая раскладка цветов по направлениям при старте:
     // верхняя грань — синяя, правая — красная, левая — жёлтая
@@ -140,10 +147,8 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     // Текущая раскладка цветов (меняется при поворотах треугольника)
     private var laneColor: [Lane: FishColor] = [:]
 
-    private var score: Int = 0
-    private var bestScore: Int = 0
-    private let scoreLabel = SKLabelNode(fontNamed: "JustAnotherHand-Regular")
-    private let bestLabel  = SKLabelNode(fontNamed: "JustAnotherHand-Regular")
+    // Фиксированные точки назначения для рыбок (в координатах сцены, не «привязаны» к узлу треугольника)
+    private var laneTargets: [Lane: CGPoint] = [:]
 
     // Колбэк для SwiftUI-экрана и флаг конца игры
     var onGameOver: ((Int, Int) -> Void)?
@@ -159,6 +164,17 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         // Добавляем треугольник в центр
         triangle.position = CGPoint(x: size.width / 2, y: size.height / 2)
         addChild(triangle)
+
+        // Сохраняем текущие (мировые) координаты середин граней как фиксированные точки назначения
+        if let leftMid = triangle.edgeCenter(named: "left", in: self) {
+            laneTargets[.left] = leftMid
+        }
+        if let rightMid = triangle.edgeCenter(named: "right", in: self) {
+            laneTargets[.right] = rightMid
+        }
+        if let topMid = triangle.edgeCenter(named: "top", in: self) {
+            laneTargets[.top] = topMid
+        }
         // Кнопки управления (в правом нижнем углу)
         rightButton.name = "right_button"
         leftButton.name  = "left_button"
@@ -187,18 +203,33 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         addChild(rightButton)
         addChild(leftButton)
         
-        // Hearts HUD (три сердца в углу, горизонтально)
+        // Кнопка выхода + Hearts HUD (ряд: кнопка, сердечко, сердечко, сердечко)
         let marginTop: CGFloat = 20
         let marginLeft: CGFloat = 20
+        let spacingH: CGFloat = 8
+
+        // Кнопка выхода (левый верхний угол)
+        closeButton.name = "close_button"
+        closeButton.zPosition = 30
+        // Можно слегка уменьшить кнопку при необходимости
+        // closeButton.setScale(0.9)
+        let closeY = size.height - marginTop - closeButton.size.height / 2
+        closeButton.position = CGPoint(
+            x: marginLeft + closeButton.size.width / 2,
+            y: closeY
+        )
+        addChild(closeButton)
+
+        // Три сердца справа от кнопки
         let heartTex = SKTexture(imageNamed: "heart_on")
         let heartSize = heartTex.size()
-        let spacingH: CGFloat = 8
+        let heartsStartX = closeButton.position.x + closeButton.size.width / 2 + spacingH + heartSize.width / 2
+        let heartsY = closeButton.position.y
         for i in 0..<3 {
             let h = SKSpriteNode(texture: heartTex)
             h.zPosition = 20
-            let x = marginLeft + heartSize.width/2 + CGFloat(i) * (heartSize.width + spacingH)
-            let y = size.height - marginTop - heartSize.height/2
-            h.position = CGPoint(x: x, y: y)
+            let x = heartsStartX + CGFloat(i) * (heartSize.width + spacingH)
+            h.position = CGPoint(x: x, y: heartsY)
             addChild(h)
             hearts.append(h)
         }
@@ -228,48 +259,62 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         physicsWorld.gravity = .zero
         physicsWorld.contactDelegate = self
 
-        // Стартовый поворот и цвета граней по направлениям
-        triangle.zRotation = 0
-        laneColor = initialLaneColor
-
-        startSpawning()
         // Стартовое состояние
         isGameOver = false
         hp = 3
         score = 0
+
+        // Стартовый поворот треугольника
+        triangle.zRotation = 0
+
+        // Исходная раскладка цветов по направлениям
+        laneColor = initialLaneColor
+
         updateHearts()
         updateScoreLabels()
+
+        // Запускаем спавн рыбок
+        startSpawning()
     }
     private func rotateClockwise() {
-        let angle = 2 * CGFloat.pi / 3 // +120°
+        let angle = 2 * CGFloat.pi / 3 // +120° (математически против часовой)
         let action = SKAction.rotate(byAngle: angle, duration: 0.12)
         triangle.run(action)
 
-        // Обновляем раскладку цветов:
-        // правая грань становится левой, левая — верхней, верхняя — правой
+        // Поворачиваем раскладку цветов так же, как треугольник (CCW):
+        // top <- right, right <- left, left <- top
         let prev = laneColor.isEmpty ? initialLaneColor : laneColor
-        laneColor[.left]  = prev[.right]
-        laneColor[.top]   = prev[.left]
-        laneColor[.right] = prev[.top]
+        laneColor[.top]   = prev[.right]
+        laneColor[.right] = prev[.left]
+        laneColor[.left]  = prev[.top]
     }
 
     private func rotateCounterClockwise() {
-        let angle = -2 * CGFloat.pi / 3 // −120°
+        let angle = -2 * CGFloat.pi / 3 // −120° (математически по часовой)
         let action = SKAction.rotate(byAngle: angle, duration: 0.12)
         triangle.run(action)
 
-        // Обновляем раскладку цветов:
-        // правая грань становится верхней, верхняя — левой, левая — правой
+        // Поворачиваем раскладку цветов по часовой:
+        // top <- left, right <- top, left <- right
         let prev = laneColor.isEmpty ? initialLaneColor : laneColor
-        laneColor[.top]   = prev[.right]
-        laneColor[.left]  = prev[.top]
-        laneColor[.right] = prev[.left]
+        laneColor[.top]   = prev[.left]
+        laneColor[.right] = prev[.top]
+        laneColor[.left]  = prev[.right]
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if isGameOver { return }
         guard let touch = touches.first else { return }
         let location = touch.location(in: self)
         let tappedNodes = nodes(at: location)
+
+        // Кнопка выхода из игры — должна работать всегда, даже при Game Over
+        if tappedNodes.contains(where: { $0.name == closeButton.name }) {
+            onClose?()
+            return
+        }
+
+        // Если игра окончена, остальные кнопки уже не обрабатываем
+        if isGameOver { return }
+
         // Проверяем по имени, чтобы не зависеть от порядка массива
         if tappedNodes.contains(where: { $0.name == rightButton.name }) {
             rotateClockwise()
@@ -295,31 +340,40 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     }
 
     private func spawnLeftFish() {
-        guard let leftMid = triangle.edgeCenter(named: "left", in: self) else { return }
+        guard let leftMid = laneTargets[.left] else { return }
         let angle: CGFloat = .pi / 6  // 30° к оси X
         let dir = CGVector(dx: cos(angle), dy: sin(angle))
         let L = max(size.width, size.height) / 2 + 80 // чуть за пределами экрана
         let start = CGPoint(x: leftMid.x - dir.dx * L, y: leftMid.y - dir.dy * L)
-        let center = CGPoint(x: size.width/2, y: size.height/2)
-        spawnFish(from: start, to: center, lane: .left)
+        
+        // Целью делаем фиксированную точку слева
+        let target = leftMid
+        spawnFish(from: start, to: target, lane: .left)
     }
 
     private func spawnRightFish() {
-        guard let rightMid = triangle.edgeCenter(named: "right", in: self) else { return }
+        guard let rightMid = laneTargets[.right] else { return }
         let angle: CGFloat = 5 * .pi / 6  // 150° к оси X
         let dir = CGVector(dx: cos(angle), dy: sin(angle))
         let L = max(size.width, size.height) / 2 + 80 // чуть за пределами экрана
         let start = CGPoint(x: rightMid.x - dir.dx * L, y: rightMid.y - dir.dy * L)
-        let center = CGPoint(x: size.width/2, y: size.height/2)
-        spawnFish(from: start, to: center, lane: .right)
+        
+        // Цель — фиксированная точка справа
+        let target = rightMid
+        spawnFish(from: start, to: target, lane: .right)
     }
 
     private func spawnTopFish() {
-        let center = CGPoint(x: size.width/2, y: size.height/2)
-        let startX = triangle.position.x
-        let L = max(size.width, size.height) / 2 + 80 // такой же вылет за экран, как у боковых
-        let start = CGPoint(x: startX, y: center.y + L)
-        spawnFish(from: start, to: center, lane: .top)
+        // Фиксированная точка назначения для верхней рыбки — центр соответствующей грани
+        guard let topMid = laneTargets[.top] else { return }
+
+        // Стартуем значительно выше грани по той же вертикали,
+        // сама же "смерть" теперь будет происходить по физическому контакту с ребром
+        let L = max(size.width, size.height) / 2 + 80
+        let target = topMid
+        let start  = CGPoint(x: topMid.x, y: topMid.y + L)
+
+        spawnFish(from: start, to: target, lane: .top)
     }
 
     private func spawnFish(from start: CGPoint, to target: CGPoint, lane: Lane) {
@@ -337,7 +391,6 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         case .right:
             fish.zRotation = -.pi / 6 // 60° по часовой (или 300° против часовой)
         case .left:
-            // зеркалим по X, сохраняя масштаб по модулю (у нас setScale(0.5))
             fish.xScale = -abs(fish.xScale)
             fish.zRotation = .pi / 6
         }
@@ -349,19 +402,47 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         let speed: CGFloat = 80 // px/s (ещё более медленное движение)
         let duration = distance / speed
         let move = SKAction.move(to: target, duration: duration)
-        let finish = SKAction.run { [weak self, weak fish] in
-            guard let self, let fish = fish else { return }
-            self.finishFish(fish, lane: lane)
-        }
-        fish.run(.sequence([move, finish]))
+        // Теперь "finish" не завершает рыбку — она исчезает только при контакте с ребром
+        fish.run(move)
     }
     
     private func finishFish(_ fish: FishNode, lane: Lane) {
+        // Если игра уже окончена — просто убираем рыбку
+        if isGameOver {
+            fish.removeFromParent()
+            return
+        }
+
+        // Удаляем рыбку с экрана
         fish.removeFromParent()
 
-        // Если игра уже окончена — больше не спавним новых рыбок
+        // Определяем цвет грани в направлении lane по текущей раскладке
+        let currentLayout = laneColor.isEmpty ? initialLaneColor : laneColor
+        let edgeColor = currentLayout[lane] ?? .blue
+
+        if edgeColor == fish.colorType {
+            // Совпало → +5 очков
+            score += 5
+            if score > bestScore {
+                bestScore = score
+                UserDefaults.standard.set(bestScore, forKey: "bestScore")
+            }
+            updateScoreLabels()
+        } else {
+            // Не совпало → минус одно сердечко
+            hp = max(0, hp - 1)
+            updateHearts()
+
+            if hp == 0 && !isGameOver {
+                isGameOver = true
+                onGameOver?(score, bestScore)
+            }
+        }
+
+        // Если после удара игра окончена — новых рыбок не спавним
         if isGameOver { return }
 
+        // Иначе респавним новую рыбку в том же направлении
         switch lane {
         case .left:  spawnLeftFish()
         case .right: spawnRightFish()
@@ -398,18 +479,20 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         // Очищаем любые действия на сцене (включая schedule спавна)
         removeAllActions()
         
-        // Удаляем всех оставшихся рыбок на сцене
-        enumerateChildNodes(withName: "fish_*") { node, _ in
-            node.removeFromParent()
-        }
+        // Удаляем всех оставшихся рыбок на сцене (имена "fish_left/right/top")
+        children
+            .filter { $0.name?.hasPrefix("fish_") == true }
+            .forEach { $0.removeFromParent() }
         
         // Сбрасываем состояние
         isGameOver = false
         hp = 3
         score = 0
 
-        // Сброс поворота треугольника и цветов граней
+        // Останавливаем вращение треугольника и сбрасываем поворот
+        triangle.removeAllActions()
         triangle.zRotation = 0
+
         laneColor = initialLaneColor
         
         updateHearts()
@@ -418,81 +501,39 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         // Запускаем спавн рыбок заново
         startSpawning()
     }
-    
-    func didBegin(_ contact: SKPhysicsContact) {
-        // Находим рыбку в контакте
-        let fishNode: FishNode?
-        if let fish = contact.bodyA.node as? FishNode {
-            fishNode = fish
-        } else if let fish = contact.bodyB.node as? FishNode {
-            fishNode = fish
-        } else {
-            return
-        }
 
-        guard let fish = fishNode else { return }
+
+    func didBegin(_ contact: SKPhysicsContact) {
+        // Если игра уже окончена, ничего не делаем
         if isGameOver { return }
 
-        // Обеспечиваем, что каждая рыбка обрабатывается только один раз
-        if fish.userData == nil {
-            fish.userData = NSMutableDictionary()
-        }
-        if let alreadyHandled = fish.userData?["handledCollision"] as? Bool, alreadyHandled {
-            return
-        }
-        fish.userData?["handledCollision"] = true
+        guard let nodeA = contact.bodyA.node,
+              let nodeB = contact.bodyB.node else { return }
 
-        // Полностью отключаем физику этой рыбки
-        fish.physicsBody?.categoryBitMask = 0
-        fish.physicsBody?.contactTestBitMask = 0
-        fish.physicsBody?.collisionBitMask = 0
+        // Ищем, какая из двух нод — рыбка
+        let fishNode = (nodeA as? FishNode) ?? (nodeB as? FishNode)
+        let otherNode = (fishNode === nodeA ? nodeB : nodeA)
 
-        // Определяем, из какого направления приплыла рыбка (lane)
+        guard let fish = fishNode else { return }
+
+        // Имя рыбки имеет формат "fish_left/right/top" — по нему определяем направление
+        guard let name = fish.name, name.hasPrefix("fish_") else { return }
+        let suffix = name.replacingOccurrences(of: "fish_", with: "")
+
         let lane: Lane
-        if fish.name == "fish_left" {
-            lane = .left
-        } else if fish.name == "fish_right" {
-            lane = .right
-        } else {
-            lane = .top
+        switch suffix {
+        case "left":  lane = .left
+        case "right": lane = .right
+        case "top":   lane = .top
+        default:        return
         }
 
-        // Цвет грани для этого направления по текущей раскладке
-        let edgeClr = (laneColor.isEmpty ? initialLaneColor : laneColor)[lane] ?? .blue
-
-        // 1) Если цвет рыбки совпадает с цветом грани — +5 очков, HP не меняем
-        // 2) Если цвета разные — минус одно сердечко, очки не начисляем
-        if edgeClr == fish.colorType {
-            score += 5
-            if score > bestScore {
-                bestScore = score
-                UserDefaults.standard.set(bestScore, forKey: "bestScore")
-            }
-            updateScoreLabels()
-        } else {
-            hp = max(0, hp - 1)
-            updateHearts()
-
-            if hp == 0 && !isGameOver {
-                isGameOver = true
-                onGameOver?(score, bestScore)
-            }
-        }
-
-        // Рыбка после столкновения всегда исчезает с экрана
-        fish.removeAllActions()
-        fish.removeFromParent()
-
-        // Если игра ещё не окончена — респавним новую рыбку в том же направлении
-        guard !isGameOver else { return }
-
-        switch lane {
-        case .left:
-            spawnLeftFish()
-        case .right:
-            spawnRightFish()
-        case .top:
-            spawnTopFish()
+        // Проверяем, что вторым участником контакта является одно из рёбер треугольника
+        if let edgeName = otherNode.name, edgeName.hasPrefix("edge_") {
+            // Останавливаем движение конкретной рыбки и сразу считаем её исход
+            fish.removeAllActions()
+            finishFish(fish, lane: lane)
         }
     }
+
 }

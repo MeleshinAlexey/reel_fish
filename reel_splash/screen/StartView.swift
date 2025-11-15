@@ -119,8 +119,11 @@ struct StartView: View {
             }
         }
         .fullScreenCover(isPresented: $showGame) {
-            GameView()
-                .environmentObject(playerStats) // можно опустить, если PlayerStats уже в окружении выше
+            GameView(onClose: {
+                // Закрываем экран игры и возвращаемся к StartView
+                showGame = false
+            })
+            .environmentObject(playerStats) // можно опустить, если PlayerStats уже в окружении выше
         }
     }
 }
